@@ -12,7 +12,10 @@ import {
   isDeliverableStudentEmail,
   isPlaceholderStudentEmail,
 } from "../email-otp";
-import { migrateOfficialCentresAndRealEmailsInStore } from "../server-session";
+import {
+  migrateDeduplicateToOfficial228InStore,
+  migrateOfficialCentresAndRealEmailsInStore,
+} from "../server-session";
 import type {
   CertificateData,
   PracticalExam,
@@ -511,5 +514,112 @@ describe("final gradesheet", () => {
     const summary = buildDistrictPassSummary(sampleRows, officialNames);
     expect(summary.districts).toHaveLength(11);
     expect(summary.districts.some((d) => d.regionName.includes("Dhaka"))).toBe(false);
+  });
+
+  it("merges duplicate rolls onto canonical official rolls and removes trainer/admin test entries", () => {
+    const mockStore = {
+      regions: [],
+      courses: [],
+      roster: [
+        { id: "r-pab21", rollNumber: "PAB-21", name: "Md. Shoriful Islam", phone: "01787319814", regionId: "reg-pabna", regionName: "Pabna Training Centre", email: "mdsharif1534@gmail.com" },
+        { id: "r-dup21", rollNumber: "21", name: "Md Shoriful Islam", phone: "01787310814", regionId: "reg-pabna", regionName: "Pabna Training Centre" },
+        { id: "r-jhn23", rollNumber: "JHN-23", name: "Md. Mustakim", phone: "01620518708", regionId: "reg-jhenaidah", regionName: "Jhenaidah Training Centre", email: "nxmasum49@gmail.com" },
+        { id: "r-dup23", rollNumber: "23", name: "mustakim", phone: "01620518708", regionId: "reg-jhenaidah", regionName: "Jhenaidah Training Centre" },
+        { id: "r-test", rollNumber: "2025", name: "Tapos kumar dash", phone: "01711845138", regionId: "reg-barishal", regionName: "Barishal Training Centre" },
+        { id: "r-adm", rollNumber: "82", name: "MD. Jehad", phone: "", regionId: "reg-dhaka", regionName: "Dhaka Range", email: "emran.jehadur@gmail.com" },
+      ],
+      practicalExams: [],
+      practicalSubmissions: [
+        {
+          id: "sub-21",
+          practicalExamId: "ex-1",
+          courseId: "course-sanjibon-ai-dm",
+          rollNumber: "21",
+          studentName: "Md Shoriful Islam",
+          regionName: "Pabna Training Centre",
+          status: "graded",
+          practicalScorePct: 73.8,
+          combinedPct: 82.5,
+          answers: [],
+          createdAt: "",
+          updatedAt: "",
+        },
+        {
+          id: "sub-jhn23-low",
+          practicalExamId: "ex-1",
+          courseId: "course-sanjibon-ai-dm",
+          rollNumber: "JHN-23",
+          studentName: "Md. Mustakim",
+          regionName: "Jhenaidah Training Centre",
+          status: "graded",
+          practicalScorePct: 35,
+          combinedPct: 58.7,
+          answers: [],
+          createdAt: "",
+          updatedAt: "",
+        },
+        {
+          id: "sub-23-high",
+          practicalExamId: "ex-1",
+          courseId: "course-sanjibon-ai-dm",
+          rollNumber: "23",
+          studentName: "mustakim",
+          regionName: "Jhenaidah Training Centre",
+          status: "graded",
+          practicalScorePct: 36.3,
+          combinedPct: 59.5,
+          answers: [],
+          createdAt: "",
+          updatedAt: "",
+        },
+        {
+          id: "sub-2025",
+          practicalExamId: "ex-1",
+          courseId: "course-sanjibon-ai-dm",
+          rollNumber: "2025",
+          studentName: "Tapos kumar dash",
+          regionName: "Barishal Training Centre",
+          status: "graded",
+          practicalScorePct: 21.3,
+          combinedPct: 46.7,
+          answers: [],
+          createdAt: "",
+          updatedAt: "",
+        },
+      ],
+      finalExamAttempts: [],
+      examResults: [
+        { id: "er-1", sessionId: "s1", pin: "111", participantId: "p1", rollNumber: "21", name: "Shoriful", score: 29, rank: 1, correctCount: 29, incorrectCount: 1, unattemptedCount: 0, accuracyPct: 96.7, passed: true, createdAt: "" },
+      ],
+      examSessions: [],
+      certificates: [
+        { id: "c-21", certificateNumber: "ONN-CRS-AIDM04-0021", kind: "course_completion", courseId: "course-sanjibon-ai-dm", studentRoll: "21", studentName: "Md Shoriful Islam" },
+        { id: "c-23", certificateNumber: "ONN-CRS-AIDM04-0023", kind: "course_completion", courseId: "course-sanjibon-ai-dm", studentRoll: "23", studentName: "mustakim" },
+        { id: "c-jhn23", certificateNumber: "ONN-CRS-AIDM04-JHN23", kind: "course_completion", courseId: "course-sanjibon-ai-dm", studentRoll: "JHN-23", studentName: "Md. Mustakim", emailedAt: "2026-11-28T10:00:00Z", emailedTo: "nxmasum49@gmail.com" },
+        { id: "c-82", certificateNumber: "ONN-CRS-AIDM04-0082", kind: "course_completion", courseId: "course-sanjibon-ai-dm", studentRoll: "82", studentName: "MD. Jehad" },
+      ],
+    };
+
+    const res = migrateDeduplicateToOfficial228InStore(mockStore as never);
+    expect(res.mergedSubmissions).toBe(2);
+    expect(res.removedTestSubmissions).toBe(1);
+    expect(res.remappedResults).toBe(1);
+    expect(res.removedDuplicateOrTestCerts).toBe(3);
+
+    // Exact 228 official students in roster, preserving existing emails
+    expect(mockStore.roster).toHaveLength(228);
+    expect(mockStore.roster.find((s) => s.rollNumber === "PAB-21")?.email).toBe("mdsharif1534@gmail.com");
+    expect(mockStore.roster.some((s) => ["21", "23", "2025", "82"].includes(s.rollNumber))).toBe(false);
+
+    // 21 moved cleanly onto PAB-21, JHN-23 kept single best submission, 2025 removed
+    expect(mockStore.practicalSubmissions).toHaveLength(2);
+    expect(mockStore.practicalSubmissions.find((s) => s.rollNumber === "PAB-21")?.combinedPct).toBe(82.5);
+    expect(mockStore.practicalSubmissions.find((s) => s.rollNumber === "JHN-23")?.combinedPct).toBe(59.5);
+
+    // Exam result re-keyed onto PAB-21
+    expect(mockStore.examResults[0]?.rollNumber).toBe("PAB-21");
+
+    // Only real official certificate JHN-23 survived
+    expect(mockStore.certificates.map((c) => c.certificateNumber)).toEqual(["ONN-CRS-AIDM04-JHN23"]);
   });
 });

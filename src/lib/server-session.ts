@@ -281,6 +281,8 @@ interface PersistentStoreData {
   migratedCourseCertSignatoriesV4?: boolean | undefined;
   /** One-shot: remove non-11 legacy centres, strip @sanjibon.onnesha.* placeholders, fix known Gmail typos & clear bounced emailedAt. */
   migratedOfficialCentresAndEmailsV1?: boolean | undefined;
+  /** One-shot: merge 10 duplicate student rolls onto official rolls & remove 4 trainer/admin test entries so roster matches exact 228 sheet. */
+  migratedOfficial228RosterV1?: boolean | undefined;
   purgedSampleData?: boolean | undefined;
   purgedUnder50Initial?: boolean | undefined;
   purgedBcsDemoCourse?: boolean | undefined;
@@ -811,6 +813,7 @@ function loadInitialStore(): PersistentStoreData {
             migratedCourseCertSignatoriesV3: !!parsed.migratedCourseCertSignatoriesV3,
             migratedCourseCertSignatoriesV4: !!parsed.migratedCourseCertSignatoriesV4,
             migratedOfficialCentresAndEmailsV1: !!parsed.migratedOfficialCentresAndEmailsV1,
+            migratedOfficial228RosterV1: !!parsed.migratedOfficial228RosterV1,
             purgedSampleData: purged,
             purgedUnder50Initial: !!parsed.purgedUnder50Initial,
             purgedBcsDemoCourse: !!parsed.purgedBcsDemoCourse,
@@ -876,6 +879,7 @@ function loadInitialStore(): PersistentStoreData {
     migratedCourseCertSignatoriesV3: true,
     migratedCourseCertSignatoriesV4: true,
     migratedOfficialCentresAndEmailsV1: true,
+    migratedOfficial228RosterV1: true,
     purgedSampleData: false,
     purgedUnder50Initial: true,
     purgedBcsDemoCourse: true,
@@ -1092,6 +1096,14 @@ function getStore(): PersistentStoreData {
         `[OnneshaServerStore] Official 11 centres & real student emails migration v1: removedRegions=${summary.removedRegions}, strippedPlaceholders=${summary.strippedPlaceholders}, fixedTypos=${summary.fixedTypos}, clearedBouncedCerts=${summary.clearedBouncedCerts}`,
       );
     }
+    if (!loaded.migratedOfficial228RosterV1) {
+      const dedup = migrateDeduplicateToOfficial228InStore(loaded);
+      loaded.migratedOfficial228RosterV1 = true;
+      scheduleDiskPersist();
+      console.info(
+        `[OnneshaServerStore] Official 228 roster deduplication v1: mergedSubs=${dedup.mergedSubmissions}, removedTestSubs=${dedup.removedTestSubmissions}, removedRoster=${dedup.removedRosterRows}, removedCerts=${dedup.removedDuplicateOrTestCerts}, finalRoster=${loaded.roster.length}`,
+      );
+    }
   }
   return globalStore.__onneshaStore;
 }
@@ -1168,6 +1180,207 @@ export function migrateOfficialCentresAndRealEmailsInStore(store: PersistentStor
   });
 
   return { removedRegions, strippedPlaceholders, fixedTypos, clearedBouncedCerts };
+}
+
+/** Duplicate non-standard student roll tokens mapped to their canonical roll from the 228-student source-of-truth sheet. */
+const DUPLICATE_ROLL_TO_CANONICAL: Record<string, string> = {
+  "21": "PAB-21",
+  "13": "NOA-13",
+  "20": "CUM-11",
+  "23": "JHN-23",
+  "10": "JHN-23",
+  "009297": "NOA-08",
+  regictdmfl3009220: "PAB-22",
+  l30092336: "PAB-09",
+  "08": "JHL-08",
+  reg01: "BOG-05",
+};
+
+/** Non-sheet trainer/admin test roll tokens to remove from roster, submissions, attempts, and course certificates. */
+const TRAINER_TEST_ROLL_TOKENS = new Set<string>(["2025", "2026", "2026122", "82"]);
+
+/**
+ * One-shot source-of-truth reconciliation:
+ * - Merges all 10 duplicate non-standard student rolls onto their canonical official rolls
+ *   (moving stranded graded practicals 21→PAB-21, 13→NOA-13, 20→CUM-11 and keeping best on JHN-23).
+ * - Removes the 4 non-sheet trainer/admin test entries (2025, 2026, 2026-122, 82).
+ * - Preserves all 228 official students' emails/passwords/progress and cleans duplicate/test certificates.
+ */
+export function migrateDeduplicateToOfficial228InStore(store: PersistentStoreData): {
+  mergedSubmissions: number;
+  removedTestSubmissions: number;
+  remappedResults: number;
+  remappedAttempts: number;
+  removedRosterRows: number;
+  removedDuplicateOrTestCerts: number;
+} {
+  const officialByToken = new Map<string, RosterStudent>();
+  for (const st of SAMPLE_ROSTER) {
+    const tok = normalizeRollToken(st.rollNumber);
+    if (tok) officialByToken.set(tok, st);
+  }
+  // Prefer live roster copy for canonical fields (keeps student-submitted Gmails & passwords intact)
+  const liveOfficialByToken = new Map<string, RosterStudent>();
+  for (const st of store.roster || []) {
+    const tok = normalizeRollToken(st.rollNumber);
+    if (tok && officialByToken.has(tok) && !liveOfficialByToken.has(tok)) {
+      liveOfficialByToken.set(tok, st);
+    }
+  }
+  const getCanonicalRoster = (canonicalRoll: string): RosterStudent | undefined => {
+    const tok = normalizeRollToken(canonicalRoll);
+    return liveOfficialByToken.get(tok) || officialByToken.get(tok);
+  };
+
+  // 1. Re-key & deduplicate practicalSubmissions
+  let mergedSubmissions = 0;
+  let removedTestSubmissions = 0;
+  const subByCourseRoll = new Map<string, PracticalSubmission>();
+  const rankSubmission = (s: PracticalSubmission): number => {
+    const statusBoost = s.status === "graded" ? 1_000_000 : s.status === "submitted" ? 100_000 : 0;
+    const prac = typeof s.practicalScorePct === "number" ? s.practicalScorePct * 100 : 0;
+    const comb = typeof s.combinedPct === "number" ? s.combinedPct : 0;
+    return statusBoost + prac + comb;
+  };
+  for (const sub of store.practicalSubmissions || []) {
+    const tok = normalizeRollToken(sub.rollNumber);
+    if (TRAINER_TEST_ROLL_TOKENS.has(tok)) {
+      removedTestSubmissions += 1;
+      continue;
+    }
+    const mappedRoll = DUPLICATE_ROLL_TO_CANONICAL[tok];
+    let normalizedSub = sub;
+    if (mappedRoll) {
+      mergedSubmissions += 1;
+      const canon = getCanonicalRoster(mappedRoll);
+      normalizedSub = {
+        ...sub,
+        rollNumber: canon?.rollNumber || mappedRoll,
+        studentName: canon?.name || sub.studentName,
+        phone: canon?.phone || sub.phone,
+        regionId: canon?.regionId || sub.regionId,
+        regionName: canon?.regionName || sub.regionName,
+        rosterStudentId: canon?.id || sub.rosterStudentId,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const key = `${normalizedSub.courseId}::${normalizeRollToken(normalizedSub.rollNumber)}`;
+    const existing = subByCourseRoll.get(key);
+    if (!existing || rankSubmission(normalizedSub) > rankSubmission(existing)) {
+      subByCourseRoll.set(key, normalizedSub);
+    }
+  }
+  store.practicalSubmissions = Array.from(subByCourseRoll.values());
+
+  // 2. Re-key & deduplicate finalExamAttempts
+  let remappedAttempts = 0;
+  const attemptByExamRoll = new Map<string, FinalExamAttempt>();
+  for (const att of store.finalExamAttempts || []) {
+    const tok = normalizeRollToken(att.rollNumber);
+    if (TRAINER_TEST_ROLL_TOKENS.has(tok)) continue;
+    const mappedRoll = DUPLICATE_ROLL_TO_CANONICAL[tok];
+    let nextAtt = att;
+    if (mappedRoll) {
+      remappedAttempts += 1;
+      const canon = getCanonicalRoster(mappedRoll);
+      nextAtt = {
+        ...att,
+        rollNumber: canon?.rollNumber || mappedRoll,
+        studentName: canon?.name || att.studentName,
+        phone: canon?.phone || att.phone,
+        regionId: canon?.regionId || att.regionId,
+        regionName: canon?.regionName || att.regionName,
+      };
+    }
+    const key = `${nextAtt.practicalExamId}::${normalizeRollToken(nextAtt.rollNumber)}`;
+    const existing = attemptByExamRoll.get(key);
+    const nextScore =
+      (nextAtt.status === "submitted" ? 10_000 : 0) + (Number(nextAtt.accuracyPct) || 0);
+    const prevScore = existing
+      ? (existing.status === "submitted" ? 10_000 : 0) + (Number(existing.accuracyPct) || 0)
+      : -1;
+    if (!existing || nextScore > prevScore) {
+      attemptByExamRoll.set(key, nextAtt);
+    }
+  }
+  store.finalExamAttempts = Array.from(attemptByExamRoll.values());
+
+  // 3. Re-key examResults from duplicate rolls onto canonical official rolls
+  let remappedResults = 0;
+  store.examResults = (store.examResults || []).map((r) => {
+    const tok = normalizeRollToken(r.rollNumber);
+    const mappedRoll = DUPLICATE_ROLL_TO_CANONICAL[tok];
+    if (!mappedRoll) return r;
+    remappedResults += 1;
+    const canon = getCanonicalRoster(mappedRoll);
+    return {
+      ...r,
+      rollNumber: canon?.rollNumber || mappedRoll,
+      name: canon?.name || r.name,
+      phone: canon?.phone || r.phone,
+      regionId: canon?.regionId || r.regionId,
+      regionName: canon?.regionName || r.regionName,
+    };
+  });
+
+  // 4. Remove duplicate & trainer/admin test rows from store.roster (keep all 228 official rows + any preserved edits)
+  const beforeRosterLen = (store.roster || []).length;
+  const seenCanon = new Set<string>();
+  const cleanedRoster: RosterStudent[] = [];
+  for (const st of store.roster || []) {
+    const tok = normalizeRollToken(st.rollNumber);
+    if (!tok) continue;
+    if (TRAINER_TEST_ROLL_TOKENS.has(tok) || DUPLICATE_ROLL_TO_CANONICAL[tok]) continue;
+    if (seenCanon.has(tok)) continue;
+    seenCanon.add(tok);
+    cleanedRoster.push(st);
+  }
+  for (const defSt of SAMPLE_ROSTER) {
+    const tok = normalizeRollToken(defSt.rollNumber);
+    if (tok && !seenCanon.has(tok)) {
+      cleanedRoster.push({ ...defSt });
+      seenCanon.add(tok);
+    }
+  }
+  store.roster = cleanedRoster;
+  const removedRosterRows = Math.max(0, beforeRosterLen - cleanedRoster.length);
+
+  // 5. Remove stranded duplicate-roll & trainer/admin test course_completion certificates
+  const badRollTokens = new Set<string>([
+    ...Object.keys(DUPLICATE_ROLL_TO_CANONICAL),
+    ...Array.from(TRAINER_TEST_ROLL_TOKENS),
+  ]);
+  const badCertSuffixes = new Set<string>(
+    Array.from(badRollTokens).map((t) => t.padStart(4, "0").toUpperCase()),
+  );
+  const beforeCertLen = (store.certificates || []).length;
+  store.certificates = (store.certificates || []).filter((c) => {
+    if (c.kind && c.kind !== "course_completion") return true;
+    const rTok = normalizeRollToken(c.studentRoll || "");
+    if (rTok && badRollTokens.has(rTok)) return false;
+    const certTail = (c.certificateNumber || "").split("-").pop()?.toUpperCase() || "";
+    if (certTail && badCertSuffixes.has(certTail) && (!rTok || !officialByToken.has(rTok))) {
+      return false;
+    }
+    return true;
+  });
+  const removedDuplicateOrTestCerts = beforeCertLen - store.certificates.length;
+
+  // 6. Recompute submission quiz + combined marks for merged rolls
+  for (const exam of store.practicalExams || []) {
+    if (exam.courseId === SANJIBON_COURSE.id) {
+      recomputePracticalSubmissionsForExam(store, exam);
+    }
+  }
+
+  return {
+    mergedSubmissions,
+    removedTestSubmissions,
+    remappedResults,
+    remappedAttempts,
+    removedRosterRows,
+    removedDuplicateOrTestCerts,
+  };
 }
 
 export function ensureCourseCertBrandingMigrated(store: PersistentStoreData): boolean {
