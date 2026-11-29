@@ -3633,8 +3633,23 @@ export const serverAdminSetStudentCredentials = createServerFn({ method: "POST" 
 
     const nextEmail =
       data.email !== undefined ? normalizePortalEmail(data.email) : current.email;
-    if (nextEmail && !isValidPortalEmail(nextEmail)) {
-      return { success: false as const, error: "Enter a valid email address." };
+    if (nextEmail) {
+      if (isPlaceholderStudentEmail(nextEmail)) {
+        return {
+          success: false as const,
+          error: "Enter a real student email (e.g. Gmail), not an internal placeholder address.",
+        };
+      }
+      const typoFix = detectCommonEmailTypo(nextEmail);
+      if (typoFix) {
+        return {
+          success: false as const,
+          error: `Email domain looks like a typo (${nextEmail}). Did you mean ${typoFix}?`,
+        };
+      }
+      if (!isValidPortalEmail(nextEmail)) {
+        return { success: false as const, error: "Enter a valid email address." };
+      }
     }
 
     const nextUsername =
@@ -3785,7 +3800,7 @@ export const serverAdminSetStudentCredentials = createServerFn({ method: "POST" 
     } else {
       store.roster[idx] = updatedBase;
     }
-    scheduleDiskPersist();
+    await flushStoreToDiskNow();
 
     return {
       success: true as const,

@@ -65,6 +65,7 @@ import {
   Lock,
   Mail,
   MapPin,
+  Pencil,
   Percent,
   Play,
   Plus,
@@ -266,8 +267,8 @@ function SuperAdminPage() {
   const [stdPassword, setStdPassword] = useState("");
   const [stdEmailOnEnroll, setStdEmailOnEnroll] = useState(false);
   const [enrollingStudent, setEnrollingStudent] = useState(false);
-  const [stdRegionId, setStdRegionId] = useState("reg-dhaka");
-  const [stdBatch, setStdBatch] = useState("46th BCS & Cadet Batch");
+  const [stdRegionId, setStdRegionId] = useState("reg-gazipur");
+  const [stdBatch, setStdBatch] = useState("Sanjibon AI-DM Batch 04");
   const [rosterRegionFilter, setRosterRegionFilter] = useState("all");
   const [rosterSearch, setRosterSearch] = useState("");
 
@@ -288,9 +289,11 @@ function SuperAdminPage() {
   const [editStdEmail, setEditStdEmail] = useState("");
   const [editStdPhone, setEditStdPhone] = useState("");
   const [editStdUsername, setEditStdUsername] = useState("");
-  const [editStdRegionId, setEditStdRegionId] = useState("reg-dhaka");
+  const [editStdRegionId, setEditStdRegionId] = useState("reg-gazipur");
   const [editStdPassword, setEditStdPassword] = useState("");
   const [editStdForceChange, setEditStdForceChange] = useState(true);
+  const [editStdError, setEditStdError] = useState<string | null>(null);
+  const [editStdSavedMsg, setEditStdSavedMsg] = useState<string | null>(null);
   const [savingStudentCreds, setSavingStudentCreds] = useState(false);
   const [lastIssuedCreds, setLastIssuedCreds] = useState<{
     rollNumber: string;
@@ -869,7 +872,7 @@ function SuperAdminPage() {
           passwordHash: cleanPass || undefined,
           mustChangePassword: cleanPass ? true : undefined,
           regionId: stdRegionId,
-          regionName: reg?.nameEn || "Dhaka Range",
+          regionName: reg?.nameEn || regions[0]?.nameEn || "",
           batch: stdBatch.trim(),
         },
         true,
@@ -915,7 +918,7 @@ function SuperAdminPage() {
       setStdEmailOnEnroll(false);
       refreshAll();
       showNotice(
-        `Enrolled ${created.name} (${created.rollNumber}) into ${reg?.nameEn || "Dhaka Range"}${mailNote}`,
+        `Enrolled ${created.name} (${created.rollNumber}) into ${reg?.nameEn || "Roster"}${mailNote}`,
       );
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "Failed to enroll candidate.");
@@ -931,9 +934,11 @@ function SuperAdminPage() {
     setEditStdEmail(student.email || "");
     setEditStdPhone(student.phone || student.guardianPhone || "");
     setEditStdUsername(student.username || "");
-    setEditStdRegionId(student.regionId || regions[0]?.id || "reg-dhaka");
+    setEditStdRegionId(student.regionId || regions[0]?.id || "");
     setEditStdPassword("");
     setEditStdForceChange(true);
+    setEditStdError(null);
+    setEditStdSavedMsg(null);
     setLastIssuedCreds(null);
     setCopiedCredPassword(false);
   };
@@ -944,6 +949,8 @@ function SuperAdminPage() {
   }) => {
     if (!editingStudent || savingStudentCreds) return;
     setSavingStudentCreds(true);
+    setEditStdError(null);
+    setEditStdSavedMsg(null);
     setCopiedCredPassword(false);
     try {
       const res = await serverAdminSetStudentCredentials({
@@ -964,7 +971,9 @@ function SuperAdminPage() {
       await db.syncFromServerStore();
       refreshAll();
       if (!res.success) {
-        showNotice(res.error || "Could not update student credentials.");
+        const errMsg = res.error || "Could not update student profile.";
+        setEditStdError(errMsg);
+        showNotice(errMsg);
         if ("generatedPassword" in res && res.generatedPassword && "student" in res && res.student) {
           setLastIssuedCreds({
             rollNumber: res.student.rollNumber,
@@ -990,13 +999,13 @@ function SuperAdminPage() {
           provider: res.email?.provider,
         });
       }
-      showNotice(
-        res.email?.emailed
-          ? `Portal credentials emailed to ${res.email.to} via ${res.email.provider}.`
-          : res.generatedPassword
-            ? `Saved new portal password for ${res.student.rollNumber}. Copy it below to share.`
-            : `Updated roster profile for ${res.student.name} (${res.student.rollNumber}).`,
-      );
+      const successText = res.email?.emailed
+        ? `Portal credentials emailed to ${res.email.to} via ${res.email.provider}.`
+        : res.generatedPassword
+          ? `Saved new portal password for ${res.student.rollNumber}. Copy it below to share.`
+          : `Saved changes for ${res.student.name} (${res.student.rollNumber}).`;
+      setEditStdSavedMsg(successText);
+      showNotice(successText);
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "Failed to save student credentials.");
     } finally {
@@ -2557,9 +2566,9 @@ function SuperAdminPage() {
                 </div>
               </div>
 
-              <div className="max-h-[540px] overflow-y-auto rounded-2xl border border-border">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-muted/60 staff-label sticky top-0">
+              <div className="max-h-[540px] overflow-x-auto overflow-y-auto rounded-2xl border border-border">
+                <table className="w-full min-w-[680px] text-left text-xs">
+                  <thead className="bg-muted/60 staff-label sticky top-0 z-10">
                     <tr>
                       <th className="p-3">Roll / User</th>
                       <th className="p-3">Candidate Name</th>
@@ -2571,7 +2580,7 @@ function SuperAdminPage() {
                   <tbody className="divide-y divide-border/60">
                     {filteredRoster.map((s) => (
                       <tr key={s.id} className="hover:bg-muted/30">
-                        <td className="p-3">
+                        <td className="p-3 whitespace-nowrap">
                           <div className="font-mono font-bold text-primary">{s.rollNumber}</div>
                           {s.username && (
                             <div className="font-mono text-[10px] text-muted-foreground">
@@ -2580,13 +2589,22 @@ function SuperAdminPage() {
                           )}
                         </td>
                         <td className="p-3">
-                          <div className="font-bold text-foreground">{s.name}</div>
-                          <span className="inline-block mt-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
-                            {s.regionName || "Dhaka Range"}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openEditStudentModal(s)}
+                            className="text-left font-bold text-foreground hover:text-primary hover:underline"
+                            title="Click to edit student profile, mobile number, or email"
+                          >
+                            {s.name}
+                          </button>
+                          <div>
+                            <span className="inline-block mt-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
+                              {s.regionName || "—"}
+                            </span>
+                          </div>
                         </td>
                         <td className="p-3 text-muted-foreground">
-                          <div className="font-mono text-[11px]">{s.email || "—"}</div>
+                          <div className="font-mono text-[11px]">{s.email || "No email"}</div>
                           <div className="font-mono text-[10px] opacity-80">
                             {s.phone || s.guardianPhone || "—"}
                           </div>
@@ -2624,6 +2642,15 @@ function SuperAdminPage() {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => openEditStudentModal(s)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-[10px] font-extrabold text-primary hover:bg-primary/20"
+                              title="Edit name, roll, mobile number, email, centre, or password"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
                               disabled={emailingStudentId === s.id}
                               onClick={() => void handleQuickMailStudentCredentials(s)}
                               className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
@@ -2635,15 +2662,6 @@ function SuperAdminPage() {
                                 <Mail className="h-3 w-3" />
                               )}
                               <span>Mail</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditStudentModal(s)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-1 text-[10px] font-bold text-foreground hover:bg-accent"
-                              title="Edit email, username, or set password"
-                            >
-                              <KeyRound className="h-3 w-3 text-primary" />
-                              <span>Access</span>
                             </button>
                             <button
                               type="button"
@@ -4027,11 +4045,11 @@ function SuperAdminPage() {
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="font-display text-lg font-extrabold text-foreground flex items-center gap-2">
-                    <KeyRound className="h-5 w-5 text-primary" />
-                    <span>Student Portal Access &amp; Credentials</span>
+                    <Pencil className="h-5 w-5 text-primary" />
+                    <span>Edit Student Profile &amp; Access</span>
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Edit profile, set or auto-generate a password, or email login credentials directly.
+                    Update student name, roll, mobile number, Gmail, training centre, or portal password.
                   </p>
                 </div>
                 <button
@@ -4042,6 +4060,20 @@ function SuperAdminPage() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
+
+              {editStdError && (
+                <div className="flex items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 p-3 text-xs font-semibold text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{editStdError}</span>
+                </div>
+              )}
+
+              {editStdSavedMsg && !lastIssuedCreds && (
+                <div className="flex items-start gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{editStdSavedMsg}</span>
+                </div>
+              )}
 
               {lastIssuedCreds && (
                 <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2 text-xs">
@@ -4186,22 +4218,23 @@ function SuperAdminPage() {
                     type="button"
                     disabled={savingStudentCreds}
                     onClick={() => void handleSaveStudentCredentials({ sendEmail: false })}
-                    className="rounded-xl border border-border px-3.5 py-2 text-xs font-bold text-foreground hover:bg-accent disabled:opacity-50"
-                  >
-                    Save Only
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingStudentCreds}
-                    onClick={() => void handleSaveStudentCredentials({ sendEmail: true })}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-extrabold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                   >
                     {savingStudentCreds ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Send className="h-3.5 w-3.5" />
+                      <Check className="h-3.5 w-3.5" />
                     )}
-                    <span>Save &amp; Email Credentials</span>
+                    <span>Save Changes</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingStudentCreds}
+                    onClick={() => void handleSaveStudentCredentials({ sendEmail: true })}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Save &amp; Email Login</span>
                   </button>
                 </div>
               </div>
